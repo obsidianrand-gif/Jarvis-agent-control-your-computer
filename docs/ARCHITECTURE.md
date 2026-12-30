@@ -106,7 +106,7 @@ Layers are numbered L1–L7 in the order of the control/data path from the user 
   5. **Audit before execution** — append `POLICY_DECISION` and `TOOL_INVOCATION` records (hash-chained) before the call is dispatched.
   6. **Dispatch via L3 only**, then append `TOOL_RESULT`.
 - **Audit log:** append-only SQLite table + optional daily signed JSONL export. Each row contains `seq`, `prev_hash`, `sha256(canonical_row)`, `timestamp_utc`, `session_id`, `actor`, `tool_ref`, `arguments_digest` (PII redacted), `risk`, `decision`, `result_status`, `confirmation_id`. Hash-chain verification is part of startup and test suite.
-- **Scheduler:** durable job metadata in L7 requires vault-encrypted payloads. Plaintext action payloads fail, and due-job fire-time dispatch remains TODO; Step 8 telemetry is a separate bounded observation-history table, not an executable scheduled action.
+- **Scheduler:** durable one-shot, cron, calendar, and event-rule jobs in L7 use vault/Fernet-encrypted payloads. Due jobs decrypt immediately before dispatch, re-enter the Policy & Consent Gate through the orchestrator, and call `jarvis.notification_hub.notify`; missed occurrences are caught up after restart. Telemetry remains a bounded observation-history table that feeds rules, never an executable action queue.
 
 ### L5 — Model Router + Voice Pipeline
 - **Owns:** local LLM selection/routing (task-appropriate model, context budgeting, optional cloud-escape only if explicitly enabled), local STT, local TTS, wake-word detection, VAD, speaker verification (optional), and structured output parsing for the planner.
@@ -115,7 +115,7 @@ Layers are numbered L1–L7 in the order of the control/data path from the user 
 - **Safety:** prompt-injection resistance via untrusted-content isolation (tool results and external messages are clearly delimited and never elevated to policy or system instructions), output schema validation, and bounded token/tool-call budgets.
 - **Step 5 implementation:** `jarvis/core/model_router.py` implements private-data local-only routing,
   local fast/simple commands, consented complex cloud routing, and offline/cloud-failure fallback.
-  `jarvis/core/memory.py` provides local Ollama/bge embeddings and SQLite cosine search.
+  `jarvis/core/memory.py` provides bounded short-term session memory plus persistent semantic/episodic memory. It uses local Ollama/bge embeddings with SQLite cosine search by default, optional Postgres/pgvector when `JARVIS_POSTGRES_DSN` is configured, and an explicit SQLite fallback if Postgres is unavailable. Common PII/credentials are redacted before embedding and persistence.
   `jarvis/voice/` contains openWakeWord, Silero VAD, bounded streaming ASR, Piper/Kokoro TTS,
   stoppable playback/barge-in, and push-to-talk. `jarvis/cli.py` provides real and deterministic
   end-to-end smoke commands; see `docs/LATENCY_BUDGET.md`.
@@ -138,8 +138,8 @@ Each adapter is reached through L3. Most adapters are MCP server processes owned
 | SQLite outbox | `outbox.sqlite` (WAL) | Durable notifications, reminders, deferred actions, idempotency keys, delivery attempts | Encrypted at rest (SQLCipher or LUKS volume); fsync before ack |
 | Append-only audit log | `audit.sqlite` (WAL, triggers blocking UPDATE/DELETE) + signed JSONL export | Hash-chained decision/invocation trail | Write-only role for orchestrator; separate read role for viewer |
 | Encrypted secrets vault | age/sops-encrypted file or SQLCipher-backed store, unlocked via OS keyring / hardware key | Provider tokens, OAuth client credentials, device certs, API keys | No plaintext secrets in repo, logs, or LLM context; `TODO: finalize backend in Phase 0` |
-| Device telemetry | SQLite `telemetry` table in the scheduler database | Bounded battery/CPU/disk/online observation history | Not an action queue; no scheduled dispatch or plaintext tool payload |
-| Memory / profile | SQLite + optional local embeddings | User preferences, routines, entity resolution, consent grants | PII minimization, per-category retention, user purge command |
+| Device telemetry | SQLite `telemetry` table in the scheduler database | Bounded battery/CPU/disk/online observation history and event-rule input | Not an action queue; scheduled action payloads are encrypted separately |
+| Memory / profile | SQLite + optional Postgres/pgvector and local embeddings | Short-term sessions, semantic facts, and episodic memories | Redaction before embedding/persistence, bounded sessions, explicit forget APIs |
 | Model artifacts | Local filesystem | Weights, voice profiles | Integrity checksums |
 
 ---
@@ -272,17 +272,49 @@ Assumptions: today is 2026-12-30, user's local timezone is UTC (Kolkata, IST = U
       "idempotency_key": "rem-20261230-9am-wa-001"
     }
     ```
-    The hub writes the reminder + a pending outbox row in one SQLite transaction, acknowledges the schedule, and returns a `reminder_id`. Audit `TOOL_RESULT(OK)`.
+    The hub validates the request and writes an encrypted scheduler job, acknowledges the schedule, and returns a `reminder_id`. The durable outbox row is created at fire time after the repeated policy decision; scheduling alone does not send a message. Audit `TOOL_RESULT(OK)`.
     - **Note:** WhatsApp Business Cloud API requires a Meta-approved template for proactive messages outside the 24-hour customer service window; the hub validates template approval at configuration time and falls back to Telegram/SMS/Email per user policy if the channel is unavailable (with an explicit notice).
 14. **Step 3** (only after steps 1 and 2 succeeded and confirmation was granted): the authenticated Windows facade sends `windows_agent.set_sleep_state` with `{"action": "sleep", "grace_seconds": 10}` to the normal-user companion. The companion requires its explicit power opt-in and performs the Win32 sleep request; active-backup/session/unsaved-work detection is not implemented and remains an operator safety limitation. Audit `TOOL_RESULT(OK)` or an explicit error/offline result.
 
 ### Step 4 — Response & durable follow-through (L4 → L5 / L2 / L7)
 15. L4 composes a compact spoken summary for L5 TTS: *"Lights off. I'll remind you on WhatsApp at 9 AM tomorrow. Your PC is going to sleep now."*
-16. **Scheduling boundary:** reminder metadata may be stored only with a vault-encrypted payload. The scheduler does not currently decrypt and dispatch due jobs; a future fire-time implementation must re-enter the **Policy & Consent Gate** and call `jarvis.notification_hub.notify.send` with the stored `idempotency_key`.
-17. If a future scheduler dispatch is implemented, the hub can post to the **Meta WhatsApp Business Cloud API** using vault-fetched credentials and record delivery status. That fire-time path is not claimed as implemented in Step 8.
+16. **Scheduling boundary (Step 9):** reminder arguments are encrypted before they are inserted into the scheduler database. At fire time the scheduler decrypts the payload immediately before dispatch and re-enters the **Policy & Consent Gate** through `Orchestrator.execute_plan()`. A MEDIUM `jarvis.notification_hub.notify` action therefore requires a new explicit confirmation; it is not sent as an implicit consent bypass. The stable job/occurrence dedupe key is passed to `notify()` (or the compatible targeted `notify_send` template path) for idempotent retry behavior.
+17. Notification provider delivery, offline retries, ordered fallback escalation, and acknowledgment remain owned by `NotificationService`/`NotificationHub`. The hub can post to an operator-configured **Meta WhatsApp Business Cloud API** or another approved provider using vault-fetched credentials; live provider delivery is not claimed as verified in the sandbox.
 
 ### Audit trail produced (append-only, hash-chained)
-`UTTERANCE_RECEIVED` → `PLAN_CREATED` → `POLICY_DECISION(LOW/ALLOW)` → `TOOL_INVOCATION(home_assistant.light_turn_off)` → `TOOL_RESULT(OK)` → `POLICY_DECISION(MEDIUM/CONFIRM_REQUIRED)` → `CONFIRMATION_REQUESTED` → `CONFIRMATION_GRANTED` → `TOOL_INVOCATION(notify_schedule)` → `TOOL_RESULT(OK)` → `POLICY_DECISION(HIGH/CONFIRM_REQUIRED)` → `CONFIRMATION_REQUESTED` → `CONFIRMATION_GRANTED` + `AUTH_VERIFIED` → `TOOL_INVOCATION(windows_agent.set_sleep_state)` → `TOOL_RESULT(OK)` → `RESPONSE_SPOKEN`. A later `SCHEDULER_FIRE` sequence is intentionally not produced until due-job dispatch is implemented.
+`UTTERANCE_RECEIVED` → `PLAN_CREATED` → `POLICY_DECISION(LOW/ALLOW)` → `TOOL_INVOCATION(home_assistant.light_turn_off)` → `TOOL_RESULT(OK)` → `POLICY_DECISION(MEDIUM/CONFIRM_REQUIRED)` → `CONFIRMATION_REQUESTED` → `CONFIRMATION_GRANTED` → `TOOL_INVOCATION(notify_schedule)` → `TOOL_RESULT(OK)` → `POLICY_DECISION(HIGH/CONFIRM_REQUIRED)` → `CONFIRMATION_REQUESTED` → `CONFIRMATION_GRANTED` + `AUTH_VERIFIED` → `TOOL_INVOCATION(windows_agent.set_sleep_state)` → `TOOL_RESULT(OK)` → `RESPONSE_SPOKEN`. A later `SCHEDULER_FIRE` sequence repeats the policy decision and confirmation flow for the scheduled `notify()` action; it does not reuse an old approval.
+
+---
+
+## 3A. Step 9 — memory and durable scheduling
+
+`MemoryStore` combines a bounded, expiring `SessionMemory` with persistent semantic/episodic
+storage. SQLite is the default MVP backend. Set `JARVIS_POSTGRES_DSN` to select Postgres with the
+`vector` extension; if the server, driver, or pgvector extension is unavailable, `MemoryStore`
+falls back to the configured SQLite path and exposes `backend="sqlite"` plus `fallback_reason`.
+Embeddings remain local Ollama or local sentence-transformers models; no cloud embedding request
+is made implicitly.
+
+The control plane exposes `POST /v1/memory/write`, `GET|POST /v1/memory/read`,
+`GET|POST /v1/memory/search`, `GET /v1/memory/recall`, and `POST|DELETE /v1/memory/forget`.
+`POST /v1/command` with **“what do you remember about me?”** reads the current session and local
+user's memories without invoking a planner. `remember that …` writes an episodic memory. Text and
+metadata are recursively redacted before embedding or storage; callers can explicitly forget an
+item or a session.
+
+`Scheduler` persists encrypted one-shot/reminder, cron, calendar, and event-rule jobs. Supported
+rules are battery below a threshold (default 15%), phone offline for a duration (default 10
+minutes), file glob appearance, geofence zone/coordinate entry, and sensor state changes. Event
+ingestion is available at `POST /v1/events/ingest`; job/rule management is under
+`/v1/scheduler/`. On startup and each worker pass, due work is dispatched through the orchestrator
+so the normal risk gate and audit path run again. Cron occurrences have distinct idempotency keys,
+and missed work is caught up in a bounded pass. Notification fallback and acknowledgment remain in
+the durable outbox.
+
+For production, inject `JARVIS_VAULT_ENCRYPTION_KEY` or `JARVIS_SCHEDULER_ENCRYPTION_KEY`. The
+local MVP can instead create an owner-only `scheduler.key` beside the scheduler database; the key
+is reused across restarts and is never written to the job database. Real Postgres, provider, and
+device integrations still require operator verification.
 
 ---
 

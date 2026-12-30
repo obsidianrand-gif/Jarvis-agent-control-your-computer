@@ -1,6 +1,6 @@
 # JARVIS — Local-first voice AI assistant
 
-> **Steps 4–8 scaffolded/implemented; live device/provider verification remains environment-dependent.**
+> **Steps 4–9 scaffolded/implemented; live device/provider verification remains environment-dependent.**
 > The 7-layer design and threat model are in [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 > Step 5 adds privacy-first model routing, local embedding memory, and the local voice/CLI pipeline.
 >
@@ -9,8 +9,9 @@
 > registry-driven stdio and Streamable HTTP MCP clients, cached tool schemas and argument
 > validation, vault-backed API-key/OAuth2 configuration, three sample device servers, a generic
 > OpenAPI/Swagger bridge, and hardened Docker stdio sandboxes. Step 5 adds `ModelRouter`, local
-> Ollama/bge embeddings with SQLite memory search, Silero VAD/streaming ASR, Piper/Kokoro TTS,
-> barge-in/push-to-talk, and end-to-end voice CLI smoke tests.
+> Ollama/bge embeddings with SQLite memory search, optional Postgres/pgvector with SQLite fallback,
+> bounded session and persistent semantic/episodic memory, PII redaction, durable encrypted scheduling,
+> Silero VAD/streaming ASR, Piper/Kokoro TTS, barge-in/push-to-talk, and end-to-end voice CLI smoke tests.
 
 Stack: **Python 3.12** · **FastAPI + asyncio** · **MCP Python SDK 2.4.1** (spec
 **2026-07-28**, stateless) · **SQLite + optional Postgres/pgvector** · **Ollama** ·
@@ -31,7 +32,8 @@ jarvis/
 │   │   ├── mcp_registry.py        # validated mcp_servers.yaml model
 │   │   ├── openapi.py             # OpenAPI/Swagger loading and execution
 │   │   ├── model_router.py        # privacy/consent/offline model routing
-│   │   ├── memory.py              # local embeddings + SQLite vector search
+│   │   ├── memory.py              # session + semantic/episodic memory; SQLite/pgvector
+│   │   ├── scheduler.py           # encrypted durable jobs, cron, event rules, catch-up
 │   │   ├── vault.py               # encrypted/env secret vault adapters
 │   │   └── ...                    # policy, audit, events, API, scheduler, etc.
 │   ├── dashboard/                 # same-origin local web control plane at /ui
@@ -164,21 +166,42 @@ cannot grant it. Private observations are rejected again by `CloudPlanner` befor
 
 ### Local memory search
 
-`jarvis.core.memory.LocalMemory` stores text, metadata, and vectors in SQLite and searches with
-cosine similarity. The default provider is local Ollama `nomic-embed-text`; select
-`JARVIS_EMBEDDING_PROVIDER=sentence_transformers` and a local bge-small model/cache for the other
-adapter. Both providers are local-only.
+`jarvis.core.memory.MemoryStore` combines bounded, expiring short-term session memory with
+persistent semantic/episodic memory. `LocalMemory` stores text, metadata, and vectors in SQLite
+and searches with cosine similarity; setting `JARVIS_POSTGRES_DSN` selects Postgres/pgvector, with
+an explicit SQLite fallback when Postgres is unavailable. The default embedding provider is local
+Ollama `nomic-embed-text`; select `JARVIS_EMBEDDING_PROVIDER=sentence_transformers` and a local
+bge-small model/cache for the other adapter. Both providers are local-only, and common PII or
+credentials are redacted before embedding and persistence.
 
 ```python
-from jarvis.core.memory import LocalMemory
+from jarvis.core.memory import MemoryStore
 
-memory = LocalMemory()  # ~/.local/share/jarvis/memory.sqlite by default
-await memory.aadd("remember the kitchen timer", {"kind": "note"})
-matches = await memory.asearch("kitchen timer", limit=5)
+memory = MemoryStore()  # SQLite by default; PostgreSQL when JARVIS_POSTGRES_DSN is set
+memory.write_session("session-1", "I like tea")
+memory.write_long_term("I like tea", kind="episodic")
+matches = memory.search_long_term("tea", limit=5)
+memory.forget_session("session-1")
 memory.close()
 ```
 
 Use `add`/`search` with synchronous embedders, or `aadd`/`asearch` with Ollama's async client.
+The HTTP API provides `/v1/memory/write`, `/read`, `/search`, `/recall`, and `/forget`;
+`what do you remember about me?` uses the same store.
+
+### Durable reminders and event rules (Step 9)
+
+`Scheduler` persists encrypted one-shot reminders, cron jobs, calendar events, and rules for low
+battery (`<15%` by default), phone offline duration (`>10 min` by default), file appearance,
+geofence entry, and sensor state changes. Jobs decrypt only at fire time and dispatch through the
+policy-gated orchestrator to `jarvis.notification_hub.notify`; missed jobs are caught up after a
+restart. `notify_schedule` in the Notification Hub MCP server is implemented, and the control plane
+also exposes `/v1/scheduler/jobs`, `/reminders`, `/cron`, `/rules`, `/run`, and `/v1/events/ingest`.
+
+Set `JARVIS_VAULT_ENCRYPTION_KEY` or `JARVIS_SCHEDULER_ENCRYPTION_KEY` for production encryption.
+The local MVP can create an owner-only `scheduler.key` next to `scheduler.sqlite`; it is reused
+across restarts and is not stored in the job database. Real provider/device delivery remains
+operator-verified.
 
 ### Voice pipeline and CLI
 
@@ -441,7 +464,7 @@ Ollama, voice models, and Tailscale remain host-side services unless separately 
 - Notifications are committed to a transactional SQLite outbox before provider delivery, with
   idempotency keys, durable acknowledgment escalation, retry backoff, and a redacted unified
   inbox. See [`docs/NOTIFICATIONS.md`](../docs/NOTIFICATIONS.md) for the unified API and provider
-  setup. Scheduled fire-time vault/policy dispatch remains explicit phase work; live provider
+  setup. Step 9 schedules encrypted jobs and repeats the vault/policy path at fire time; live provider
   delivery is not claimed as verified without operator credentials.
 
 ## Status
@@ -470,3 +493,10 @@ Ollama, voice models, and Tailscale remain host-side services unless separately 
   and durable SQLite outbox. Gradle/manifest/build/install instructions are in the Android README;
   APK compilation and live device/model/Tailscale integrations require an Android environment and
   are not claimed as verified in this sandbox.
+- **Step 8 — companion/security hardening:** implemented with authenticated device transport,
+  server-verified HIGH-risk proof, fixed Windows command/app allowlists, and regression tests;
+  target-platform runtime verification remains environment-dependent.
+- **Step 9 — memory and durable scheduling:** implemented with local semantic/episodic memory,
+  optional Postgres/pgvector and SQLite fallback, PII redaction, memory CRUD/recall APIs, encrypted
+  cron/reminder/calendar/event-rule persistence, policy-gated fire-time dispatch, restart catch-up,
+  and escalation/reminder tests. Real Postgres, providers, and devices remain operator-verified.

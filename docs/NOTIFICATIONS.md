@@ -128,8 +128,11 @@ The existing `notify_send`, `notify_schedule`, `notify_cancel`, `notify_status`,
 and `templates_list` tools remain available. New tools are `notify` (unified fallback API),
 `notify_inbox` (redacted timeline), and `notify_acknowledge`. Notification tools retain their
 operator-declared Policy & Consent Gate classifications; unknown tools remain deny-by-default.
-Scheduled fire-time vault/policy dispatch remains a separate explicit phase, not an implicit
-bypass of consent.
+Step 9 implements encrypted durable scheduling and fire-time dispatch. The scheduler decrypts a
+job immediately before calling the orchestrator, so the normal Policy & Consent Gate runs again;
+it does not reuse an earlier approval or bypass consent. `notify_schedule` persists the reminder,
+and `notify()` uses the same durable ordered-fallback service. Real provider delivery still requires
+operator configuration and verification.
 
 ## Verification boundary
 

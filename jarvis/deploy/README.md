@@ -16,8 +16,8 @@ or place them behind an authenticating reverse proxy. Remote exposure must pass 
 Tailscale/WireGuard and TLS with that proxy's authentication. Device WebSockets use their own
 configured device-token/mTLS authentication.
 
-SQLite is the default. To start optional Postgres/pgvector, set `JARVIS_POSTGRES_PASSWORD` and a
-matching `JARVIS_POSTGRES_DSN`, then run:
+SQLite is the default for memory and scheduler state. To start optional Postgres/pgvector, set
+`JARVIS_POSTGRES_PASSWORD` and a matching `JARVIS_POSTGRES_DSN`, then run:
 
 ```bash
 docker compose -f deploy/docker-compose.yml --profile postgres up -d postgres
@@ -66,6 +66,13 @@ privileges.
 - `JARVIS_VAULT_ENCRYPTION_KEY` enables the Fernet-encrypted JSON vault adapter. The key must be
   supplied by a secret manager; never commit it. `EnvironmentVault` is only the local-development
   fallback, and custom vault implementations can be injected.
+- `JARVIS_SCHEDULER_ENCRYPTION_KEY` optionally selects a separate Fernet key for durable job and
+  event-rule payloads. Without an explicit key, the control plane creates an owner-only local
+  `scheduler.key` in `JARVIS_DATA_DIR/state`; back it up with the scheduler database. Set
+  `JARVIS_SCHEDULER_ENABLED=0` to disable the background worker (durable catch-up can still be run
+  explicitly), and `JARVIS_SCHEDULER_POLL_SECONDS` to tune the worker interval.
+- `JARVIS_POSTGRES_DSN` selects Postgres/pgvector for long-term memory. SQLite remains the fallback
+  if the optional backend is unavailable; session memory is intentionally bounded and non-persistent.
 - `JARVIS_HTTP_CA_BUNDLE` can point to a private CA bundle for outbound HTTPS. Certificate
   verification remains enabled. `SSL_CERT_FILE` is also honored.
 - Loopback plain HTTP is accepted only with `JARVIS_ALLOW_INSECURE_LOCAL=1` for local tests.
