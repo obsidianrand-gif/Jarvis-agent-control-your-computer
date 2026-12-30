@@ -1,0 +1,45 @@
+# Operator-controlled MCP registry.  Credentials are vault references, never values.
+version: 1
+servers:
+  system:
+    enabled: true
+    transport: stdio
+    command: ["{python}", "mcp-servers/system/server.py"]
+    consent_level: LOW
+    tool_consent:
+      set_volume: MEDIUM
+    rate_limit: {requests_per_minute: 120, burst: 20}
+    allowed_domains: []
+
+  files:
+    enabled: true
+    transport: stdio
+    command: ["{python}", "mcp-servers/files/server.py"]
+    consent_level: HIGH
+    rate_limit: {requests_per_minute: 60, burst: 10}
+    allowed_domains: []
+
+  home_assistant:
+    enabled: true
+    transport: stdio
+    command: ["{python}", "mcp-servers/homeassistant/server.py"]
+    consent_level: MEDIUM
+    tool_consent:
+      light_turn_on: LOW
+      light_turn_off: LOW
+      get_entity_state: LOW
+    rate_limit: {requests_per_minute: 60, burst: 10}
+    allowed_domains: []
+    # For a vault-backed token, add these two lines (and keep the value out of Git):
+    # env_vault: {JARVIS_HOMEASSISTANT_TOKEN: home_assistant.token}
+    # auth: {type: api_key, vault_key: home_assistant.token, header: Authorization, prefix: Bearer}
+
+  openapi_bridge:
+    enabled: true
+    transport: stdio
+    command: ["{python}", "mcp-servers/openapi-bridge/server.py"]
+    consent_level: HIGH
+    rate_limit: {requests_per_minute: 30, burst: 5}
+    allowed_domains: []
+    # Add one registry entry per API instead of changing agent code.  The three
+    # required settings are shown in README.md; auth can use the same vault pattern.
