@@ -1,0 +1,96 @@
+[build-system]
+requires = ["setuptools==80.9.0", "wheel==0.45.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis"
+version = "0.0.1"
+description = "Local-first, privacy-first voice AI assistant built on MCP 2026-07-28"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = { text = "MIT" }
+authors = [{ name = "JARVIS" }]
+dependencies = [
+    "fastapi==0.170.4",
+    "uvicorn==0.58.0",
+    "websockets==17.4",
+    "starlette==1.11.2",
+    "sse-starlette==5.0.0",
+    "pydantic==2.14.4",
+    "pydantic-settings==2.16.4",
+    "email-validator==2.4.0",
+    "mcp==2.4.1",
+    "mcp-types==2.4.1",
+    "httpx==0.29.0",
+    "httpx2==2.18.4",
+    "anyio==4.17.0",
+    "aiosqlite==0.22.1",
+    "sqlalchemy==2.1.10",
+    "psycopg==3.3.11",
+    "pgvector==0.5.1",
+    "ollama==0.6.5",
+    "cryptography==51.0.1",
+    "python-dotenv==1.2.5",
+    "pyyaml==6.0.5",
+    "jsonschema==4.26.0",
+    "structlog==26.1.0",
+    "tenacity==9.2.1",
+    "apscheduler==3.11.4",
+    "psutil==7.0.0",
+]
+
+[project.optional-dependencies]
+windows = [
+    "pywin32==311; sys_platform == 'win32'",
+    "pycaw==2023.12.8; sys_platform == 'win32'",
+    "pystray==0.19.5; sys_platform == 'win32'",
+    "Pillow==11.3.0; sys_platform == 'win32'",
+    "pytesseract==0.3.13; sys_platform == 'win32'",
+]
+voice = [
+    "faster-whisper==1.2.1",
+    "openwakeword==0.6.0",
+    "piper-tts==1.9.3",
+    "sounddevice==0.5.6",
+    "numpy==2.6.0",
+    "ctranslate2==4.9.5",
+    "tokenizers==1.0.1",
+    "huggingface-hub==2.8.0",
+    "onnxruntime==1.32.0",
+]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    "ruff==0.17.8",
+]
+memory = [
+    "sentence-transformers>=3.0,<6",
+]
+kokoro = [
+    "kokoro>=0.9,<1",
+    "soundfile>=0.12,<1",
+]
+
+[project.scripts]
+jarvis-voice = "jarvis.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["jarvis*"]
+
+[tool.setuptools.package-data]
+"jarvis.dashboard" = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "S"]
+ignore = ["S101"]

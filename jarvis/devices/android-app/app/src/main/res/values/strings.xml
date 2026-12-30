@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">JARVIS Companion</string>
+    <string name="voice_channel_name">JARVIS voice</string>
+    <string name="voice_channel_description">Foreground voice capture and push-to-talk controls</string>
+    <string name="accessibility_description">Optional, isolated accessibility automation. Disabled by default. Explicit user authorization and Play Store policy review are required. Never use for banking, credential harvesting, or covert control.</string>
+</resources>

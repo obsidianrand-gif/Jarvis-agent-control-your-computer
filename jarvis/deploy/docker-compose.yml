@@ -1,0 +1,95 @@
+x-mcp-hardening: &mcp-hardening
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile.mcp
+  profiles: ["mcp"]
+  user: "10001:10001"
+  read_only: true
+  cap_drop: ["ALL"]
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  stdin_open: true
+
+services:
+  # Optional Postgres/pgvector profile. SQLite remains the default local store.
+  postgres:
+    image: pgvector/pgvector:pg16
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_DB: ${JARVIS_POSTGRES_DB:-jarvis}
+      POSTGRES_USER: ${JARVIS_POSTGRES_USER:-jarvis}
+      POSTGRES_PASSWORD: ${JARVIS_POSTGRES_PASSWORD:-}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  jarvis:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    env_file:
+      - ../.env
+    environment:
+      JARVIS_DATA_DIR: /data
+    ports:
+      # Local-only host binding; remote access belongs behind Tailscale + TLS.
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - jarvis-data:/data
+    restart: unless-stopped
+
+  # These containers are sandbox holders. The host control plane starts each
+  # stdio server with `docker compose exec -T`, so stdio is never shared with the
+  # control-plane container or with another MCP server.
+  mcp-system:
+    <<: *mcp-hardening
+    command: ["tail", "-f", "/dev/null"]
+    network_mode: none
+    environment:
+      JARVIS_TIMEZONE: ${JARVIS_TIMEZONE:-UTC}
+
+  mcp-files:
+    <<: *mcp-hardening
+    command: ["tail", "-f", "/dev/null"]
+    network_mode: none
+    environment:
+      JARVIS_FILES_ROOT: /data/files
+      JARVIS_FILES_ALLOWED_ROOTS: /data/files
+    volumes:
+      - files-data:/data/files
+
+  mcp-homeassistant:
+    <<: *mcp-hardening
+    command: ["tail", "-f", "/dev/null"]
+    environment:
+      JARVIS_HOMEASSISTANT_URL: ${JARVIS_HOMEASSISTANT_URL:-}
+      JARVIS_HOMEASSISTANT_TOKEN: ${JARVIS_HOMEASSISTANT_TOKEN:-}
+      JARVIS_HOMEASSISTANT_ALLOWED_DOMAINS: ${JARVIS_HOMEASSISTANT_ALLOWED_DOMAINS:-}
+      JARVIS_HTTP_CA_BUNDLE: ${JARVIS_HTTP_CA_BUNDLE:-}
+
+  mcp-openapi-bridge:
+    <<: *mcp-hardening
+    command: ["tail", "-f", "/dev/null"]
+    environment:
+      JARVIS_OPENAPI_SPEC: ${JARVIS_OPENAPI_SPEC:-}
+      JARVIS_OPENAPI_BASE_URL: ${JARVIS_OPENAPI_BASE_URL:-}
+      JARVIS_OPENAPI_ALLOWED_DOMAINS: ${JARVIS_OPENAPI_ALLOWED_DOMAINS:-}
+      JARVIS_OPENAPI_ALLOWED_OPERATIONS: ${JARVIS_OPENAPI_ALLOWED_OPERATIONS:-*}
+      JARVIS_OPENAPI_BEARER_TOKEN: ${JARVIS_OPENAPI_BEARER_TOKEN:-}
+      JARVIS_OPENAPI_API_KEY: ${JARVIS_OPENAPI_API_KEY:-}
+      JARVIS_HTTP_CA_BUNDLE: ${JARVIS_HTTP_CA_BUNDLE:-}
+    volumes:
+      - openapi-specs:/specs:ro
+
+volumes:
+  jarvis-data:
+  postgres-data:
+  files-data:
+  openapi-specs:

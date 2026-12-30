@@ -1,0 +1,35 @@
+# Host-control-plane registry for the hardened Docker stdio sandboxes.
+# Run the host control plane from the jarvis/ project directory after starting
+# `docker compose --profile mcp up -d`.
+version: 1
+servers:
+  system:
+    enabled: true
+    transport: stdio
+    command: ["docker", "compose", "-f", "deploy/docker-compose.yml", "exec", "-T", "mcp-system", "python", "mcp-servers/system/server.py"]
+    consent_level: LOW
+    tool_consent: {set_volume: MEDIUM}
+    rate_limit: {requests_per_minute: 120, burst: 20}
+    allowed_domains: []
+  files:
+    enabled: true
+    transport: stdio
+    command: ["docker", "compose", "-f", "deploy/docker-compose.yml", "exec", "-T", "mcp-files", "python", "mcp-servers/files/server.py"]
+    consent_level: HIGH
+    rate_limit: {requests_per_minute: 60, burst: 10}
+    allowed_domains: []
+  home_assistant:
+    enabled: true
+    transport: stdio
+    command: ["docker", "compose", "-f", "deploy/docker-compose.yml", "exec", "-T", "mcp-homeassistant", "python", "mcp-servers/homeassistant/server.py"]
+    consent_level: MEDIUM
+    tool_consent: {light_turn_on: LOW, light_turn_off: LOW, get_entity_state: LOW}
+    rate_limit: {requests_per_minute: 60, burst: 10}
+    allowed_domains: []
+  openapi_bridge:
+    enabled: true
+    transport: stdio
+    command: ["docker", "compose", "-f", "deploy/docker-compose.yml", "exec", "-T", "mcp-openapi-bridge", "python", "mcp-servers/openapi-bridge/server.py"]
+    consent_level: HIGH
+    rate_limit: {requests_per_minute: 30, burst: 5}
+    allowed_domains: []

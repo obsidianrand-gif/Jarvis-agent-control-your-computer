@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JARVIS · local control</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main>
+    <h1>JARVIS</h1>
+    <p class="muted">Local-first voice assistant control plane</p>
+    <section>
+      <h2>Status</h2>
+      <pre id="health">Loading…</pre>
+      <button id="kill-switch" type="button">Engage kill switch</button>
+      <button id="verify-audit" type="button">Verify audit log</button>
+    </section>
+    <section>
+      <h2>Voice command</h2>
+      <form id="utterance-form">
+        <label for="utterance">Command</label>
+        <textarea id="utterance" required maxlength="4000" placeholder="Turn off the living room lights"></textarea>
+        <button type="submit">Send to local planner</button>
+      </form>
+      <pre id="result"></pre>
+      <button id="confirm" type="button" hidden>Confirm pending action</button>
+      <div id="strong-auth" hidden>
+        <label for="auth-method">HIGH-risk proof</label>
+        <select id="auth-method">
+          <option value="pin">PIN</option>
+          <option value="biometric">Biometric</option>
+        </select>
+        <input id="credential" type="password" autocomplete="off" placeholder="PIN or biometric proof">
+      </div>
+    </section>
+    <p class="muted">HIGH-risk actions require explicit confirmation plus verified PIN/biometric proof. No cloud dashboard or external assets are used.</p>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
