@@ -153,6 +153,21 @@ class EventIngestRequest(BaseModel):
     now: str | None = None
 
 
+class NotificationAckRequest(BaseModel):
+    id: int | str | None = None
+    group_id: str | None = None
+    dedupe_key: str | None = None
+
+
+class ModelRouterSettingsRequest(BaseModel):
+    cloud_enabled: bool | None = None
+    privacy_mode: bool | None = None
+    fast_model: str | None = Field(default=None, min_length=1, max_length=200)
+    reasoning_model: str | None = Field(default=None, min_length=1, max_length=200)
+    cloud_model: str | None = Field(default=None, max_length=200)
+    cloud_provider: str | None = Field(default=None, max_length=100)
+
+
 _MEMORY_QUESTION = re.compile(
     r"(?i)^\s*(?:"
     r"what(?:'s| is| does| do| did)?\s+(?:you\s+)?remember\b[\s\S]*"
@@ -167,6 +182,23 @@ _PERSONAL_FACT = re.compile(r"(?i)^\s*(?:i|i'm|my)\b")
 
 def _result_dict(result: Any) -> dict[str, Any]:
     return jsonable_encoder(result.__dict__)
+
+
+def _router_settings_dict(settings: Any) -> dict[str, Any]:
+    return {
+        "cloud_enabled": bool(settings.cloud_enabled),
+        "privacy_mode": bool(getattr(settings, "privacy_mode", False)),
+        "fast_model": settings.ollama_fast_model,
+        "reasoning_model": settings.ollama_reasoning_model,
+        "cloud_model": settings.cloud_model or "",
+        "cloud_provider": settings.cloud_provider or "",
+        "cloud_consent_required": True,
+        "cloud_api_key_configured": bool(
+            settings.cloud_api_key
+            or settings.cloud_api_key_vault_key
+            or os.getenv("JARVIS_CLOUD_API_KEY")
+        ),
+    }
 
 
 def _outcome_dict(app: FastAPI, outcome: Any) -> dict[str, Any]:
@@ -875,6 +907,184 @@ def create_app(
     async def verify_audit() -> dict[str, Any]:
         ok, count, error = app.state.audit.verify()
         return {"ok": ok, "events": count, "error": error}
+
+    @app.get("/v1/dashboard/audit")
+    @app.get("/v1/audit/events")
+    async def dashboard_audit(limit: int = 100) -> dict[str, Any]:
+        events = app.state.audit.list_events(limit=limit)
+        ok, count, error = app.state.audit.verify()
+        return {
+            "events": events,
+            "count": len(events),
+            "audit_count": count,
+            "ok": ok,
+            "error": error,
+        }
+
+    @app.get("/v1/dashboard/tools")
+    async def dashboard_tools() -> dict[str, Any]:
+        from jarvis.core.policy import DEFAULT_TOOL_RISK
+
+        servers = set(getattr(app.state.bus, "_servers", {}))
+        tools = [
+            {
+                "name": name,
+                "risk": risk.value,
+                "enabled": any(
+                    name == server or name.startswith(f"{server}.") for server in servers
+                ),
+                "server": name.split(".", 1)[0],
+            }
+            for name, risk in sorted(DEFAULT_TOOL_RISK.items())
+        ]
+        return {"tools": tools, "mcp_servers": sorted(servers)}
+
+    @app.get("/v1/dashboard/secrets")
+    async def dashboard_secrets() -> dict[str, Any]:
+        settings = app.state.settings
+        variables = {
+            "Telegram bot token": "JARVIS_TELEGRAM_BOT_TOKEN",
+            "SMS provider credentials": "JARVIS_TWILIO_AUTH_TOKEN",
+            "SMTP password": "JARVIS_SMTP_PASSWORD",
+            "WhatsApp access token": "JARVIS_WHATSAPP_ACCESS_TOKEN",
+            "Device API token": "JARVIS_DEVICE_API_TOKEN",
+        }
+        configured = {
+            "Cloud planner API key": _router_settings_dict(settings)["cloud_api_key_configured"],
+            "Vault encryption key": bool(settings.vault_encryption_key),
+            "Scheduler encryption key": bool(settings.scheduler_encryption_key),
+            **{label: bool(os.getenv(variable)) for label, variable in variables.items()},
+            "Device API token": bool(settings.device_api_token),
+        }
+        if settings.device_token_vault_key:
+            configured["Device API token"] = True
+        return {
+            "secrets": [
+                {
+                    "name": name,
+                    "configured": bool(value),
+                    "value": "••••••••" if value else None,
+                }
+                for name, value in sorted(configured.items())
+            ]
+        }
+
+    @app.get("/v1/notifications/inbox")
+    @app.get("/v1/inbox")
+    async def notification_inbox(
+        limit: int = 100,
+        channel: str | None = None,
+        include_body: bool = False,
+        debug: bool = False,
+    ) -> dict[str, Any]:
+        from jarvis.notify.hub import NotificationHub
+
+        hub = NotificationHub(app.state.settings.outbox_db_path)
+        try:
+            messages = hub.timeline(
+                limit=limit,
+                channel=channel,
+                include_body=include_body,
+                debug=debug,
+            )
+        finally:
+            hub.close()
+        return {"messages": messages, "count": len(messages)}
+
+    @app.post("/v1/notifications/ack")
+    @app.post("/v1/inbox/ack")
+    async def notification_ack(req: NotificationAckRequest) -> dict[str, Any]:
+        from jarvis.notify.hub import NotificationHub
+
+        if not req.group_id and not req.dedupe_key and req.id is None:
+            raise HTTPException(status_code=422, detail="id, group_id, or dedupe_key is required")
+        hub = NotificationHub(app.state.settings.outbox_db_path)
+        try:
+            group_id = req.group_id
+            if group_id is None and req.id is not None:
+                message = next(
+                    (
+                        item
+                        for item in hub.timeline(limit=1000)
+                        if str(item.get("id")) == str(req.id)
+                    ),
+                    None,
+                )
+                group_id = message.get("group_id") if message else None
+            if group_id is None and req.dedupe_key is None:
+                raise HTTPException(status_code=404, detail="notification group not found")
+            group = hub.acknowledge_group(group_id=group_id, dedupe_key=req.dedupe_key)
+        finally:
+            hub.close()
+        if group is None:
+            raise HTTPException(status_code=404, detail="notification group not found")
+        return {
+            "acknowledged": True,
+            "group_id": group["id"],
+            "status": group["status"],
+        }
+
+    @app.get("/v1/settings/model-router")
+    @app.get("/v1/settings/router")
+    async def get_model_router_settings() -> dict[str, Any]:
+        return _router_settings_dict(app.state.settings)
+
+    @app.post("/v1/settings/model-router")
+    @app.post("/v1/settings/router")
+    async def update_model_router_settings(req: ModelRouterSettingsRequest) -> dict[str, Any]:
+        settings = app.state.settings
+        values = req.model_dump(exclude_unset=True)
+        for field in ("cloud_enabled", "privacy_mode", "fast_model", "reasoning_model"):
+            if field in values and values[field] is None:
+                raise HTTPException(status_code=422, detail=f"{field} cannot be null")
+        for field in ("fast_model", "reasoning_model", "cloud_model", "cloud_provider"):
+            if field not in values or values[field] is None:
+                continue
+            value = str(values[field]).strip()
+            if not value:
+                if field in {"cloud_model", "cloud_provider"}:
+                    values[field] = None
+                    continue
+                raise HTTPException(status_code=422, detail=f"{field} cannot be empty")
+            values[field] = value
+        provider = values.get("cloud_provider", settings.cloud_provider)
+        if provider and str(provider).lower() not in {
+            "openai",
+            "openai_compatible",
+            "openai-compatible",
+            "anthropic",
+        }:
+            raise HTTPException(status_code=422, detail="unsupported cloud_provider")
+        cloud_enabled = values.get("cloud_enabled", settings.cloud_enabled)
+        privacy_mode = values.get("privacy_mode", getattr(settings, "privacy_mode", False))
+        cloud_provider = values.get("cloud_provider", settings.cloud_provider)
+        cloud_model = values.get("cloud_model", settings.cloud_model)
+        if cloud_enabled and not privacy_mode and (not cloud_provider or not cloud_model):
+            raise HTTPException(
+                status_code=422,
+                detail="cloud routing requires both cloud_provider and cloud_model",
+            )
+        for field, value in values.items():
+            if field == "fast_model":
+                settings.ollama_fast_model = value
+            elif field == "reasoning_model":
+                settings.ollama_reasoning_model = value
+            elif field == "cloud_model":
+                settings.cloud_model = value or None
+            elif field == "cloud_provider":
+                settings.cloud_provider = value or None
+            else:
+                setattr(settings, field, value)
+        planner = app.state.orchestrator.planner
+        if hasattr(planner, "route"):
+            for attribute, field in (
+                ("fast_model", "ollama_fast_model"),
+                ("reasoning_model", "ollama_reasoning_model"),
+                ("cloud_model", "cloud_model"),
+            ):
+                if hasattr(planner, attribute):
+                    setattr(planner, attribute, getattr(settings, field))
+        return _router_settings_dict(settings)
 
     async def confirm(
         confirmation_id: str, req: ConfirmationApproval | None = None

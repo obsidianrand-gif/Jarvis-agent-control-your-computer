@@ -133,6 +133,14 @@ class AuditLog:
             self._conn.rollback()
             raise
 
+    def list_events(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        """Return a bounded page in chronological order without altering the chain."""
+        rows = self._conn.execute(
+            "SELECT * FROM audit_events ORDER BY seq DESC LIMIT ?",
+            (max(1, min(int(limit), 1000)),),
+        ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
     def verify(self) -> tuple[bool, int, str | None]:
         rows = self._conn.execute("SELECT * FROM audit_events ORDER BY seq").fetchall()
         prev_hash = "0" * 64

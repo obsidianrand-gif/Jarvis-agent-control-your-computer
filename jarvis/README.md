@@ -145,9 +145,10 @@ disabled. Omit `JARVIS_HTTP_CA_BUNDLE` when the normal public CA store is usable
 order:
 
 1. Explicit private/sensitive context or common identifier/credential patterns → **local only**.
-2. Short tool-oriented commands → local fast model (`JARVIS_OLLAMA_FAST_MODEL`).
-3. Complex reasoning → optional cloud model only with `cloud_consent: true` **and** connectivity.
-4. Offline, missing consent/configuration, or cloud failure → local reasoning model fallback.
+2. Privacy mode (`JARVIS_PRIVACY_MODE=true`) → local models for every request.
+3. Short tool-oriented commands → local fast model (`JARVIS_OLLAMA_FAST_MODEL`).
+4. Complex reasoning → optional cloud model only with `cloud_consent: true` **and** connectivity.
+5. Offline, missing consent/configuration, or cloud failure → local reasoning model fallback.
 
 Configure the local list and choices with comma-separated environment values (or a JSON array):
 
@@ -156,6 +157,7 @@ JARVIS_OLLAMA_MODELS=qwen3:8b,gemma3:4b
 JARVIS_OLLAMA_FAST_MODEL=gemma3:4b
 JARVIS_OLLAMA_REASONING_MODEL=qwen3:8b
 JARVIS_CLOUD_ENABLED=false
+JARVIS_PRIVACY_MODE=false
 ```
 
 Optional cloud providers are `openai` (OpenAI-compatible) and `anthropic`; set
@@ -238,6 +240,10 @@ Real model/audio smoke tests require the corresponding local weights, Ollama, an
 the repository test suite uses injected local doubles and does not download models.
 
 ## 5. Run the control plane and dashboard
+
+The Step 10 Next.js + TypeScript control center is in [`../dashboard/`](../dashboard/). Its setup,
+FastAPI proxy configuration, and screenshot-free `npm run check` instructions are in
+[`../dashboard/README.md`](../dashboard/README.md) and [`../docs/DASHBOARD.md`](../docs/DASHBOARD.md).
 
 ```bash
 uvicorn jarvis.core.api:app --host 127.0.0.1 --port 8765

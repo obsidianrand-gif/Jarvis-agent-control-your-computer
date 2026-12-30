@@ -142,9 +142,13 @@ class ModelRouter:
             and self.settings.cloud_provider
             and (self.cloud_model or self.settings.cloud_model)
         )
+        privacy_mode = bool(getattr(self.settings, "privacy_mode", False))
         if is_private or force_local:
             model = self.fast_model if simple else self.reasoning_model
             return ModelRoute("ollama", model, "private_data_local_only")
+        if privacy_mode:
+            model = self.fast_model if simple else self.reasoning_model
+            return ModelRoute("ollama", model, "privacy_mode_local_only")
         if simple:
             return ModelRoute("ollama", self.fast_model, "simple_command_local_fast")
         if not connected:

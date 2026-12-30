@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     ollama_fast_model: str = "gemma3:4b"
     ollama_reasoning_model: str = "qwen2.5:7b"
     cloud_enabled: bool = False
+    privacy_mode: bool = False
     cloud_provider: str | None = None
     cloud_model: str | None = None
     cloud_base_url: str | None = None
