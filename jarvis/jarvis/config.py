@@ -40,6 +40,13 @@ class Settings(BaseSettings):
             return tuple(item.strip() for item in value.split(",") if item.strip())
         return value
 
+    @field_validator("memory_path", "scheduler_db_path", "scheduler_encryption_key", mode="before")
+    @classmethod
+    def _empty_optional_paths_and_keys(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @field_validator("ollama_models")
     @classmethod
     def _models_not_empty(cls, value: tuple[str, ...]) -> tuple[str, ...]:
@@ -58,6 +65,7 @@ class Settings(BaseSettings):
     ollama_fast_model: str = "gemma3:4b"
     ollama_reasoning_model: str = "qwen2.5:7b"
     cloud_enabled: bool = False
+    privacy_mode: bool = False
     cloud_provider: str | None = None
     cloud_model: str | None = None
     cloud_base_url: str | None = None
@@ -119,6 +127,13 @@ class Settings(BaseSettings):
 
     # Postgres/pgvector (optional; SQLite is used by default for local-first)
     postgres_dsn: str | None = None
+
+    # Durable scheduler.  An explicit key or vault is preferred in production; the
+    # app can create an owner-only local key file for the SQLite MVP.
+    scheduler_db_path: Path | None = None
+    scheduler_encryption_key: str | None = Field(default=None, repr=False)
+    scheduler_enabled: bool = True
+    scheduler_poll_seconds: float = Field(default=1.0, gt=0, le=60)
 
     # MCP Tool Bus allowlist (canonical server IDs)
     allowed_mcp_servers: tuple[str, ...] = (

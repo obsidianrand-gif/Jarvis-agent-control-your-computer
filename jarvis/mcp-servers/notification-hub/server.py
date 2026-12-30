@@ -22,7 +22,8 @@ if str(PROJECT_ROOT) not in sys.path:
 from mcp.server.mcpserver import MCPServer
 
 from jarvis.config import get_settings
-from jarvis.core.scheduler import Scheduler
+from jarvis.core.scheduler import Scheduler, ensure_scheduler_encryption_key
+from jarvis.core.vault import default_vault
 from jarvis.notify.channels import SUPPORTED_CHANNELS, normalize_channel_name
 from jarvis.notify.hub import NotificationHub
 from jarvis.notify.models import Notification, Priority
@@ -32,11 +33,24 @@ settings = get_settings()
 settings.ensure_dirs()
 OUTBOX_PATH = Path(os.getenv("JARVIS_OUTBOX_DB_PATH", str(settings.outbox_db_path)))
 SCHEDULER_PATH = Path(
-    os.getenv("JARVIS_SCHEDULER_DB_PATH", str(settings.state_dir / "scheduler.sqlite"))
+    os.getenv(
+        "JARVIS_SCHEDULER_DB_PATH",
+        str(settings.scheduler_db_path or (settings.state_dir / "scheduler.sqlite")),
+    )
 )
 DEBUG_NOTIFICATIONS = os.getenv("JARVIS_NOTIFY_DEBUG", "0").lower() in {"1", "true", "yes"}
 hub = NotificationHub(OUTBOX_PATH, debug=DEBUG_NOTIFICATIONS)
-scheduler = Scheduler(SCHEDULER_PATH)
+scheduler_key = os.getenv("JARVIS_SCHEDULER_ENCRYPTION_KEY") or settings.scheduler_encryption_key
+scheduler_vault = None
+if scheduler_key is None and settings.vault_encryption_key:
+    scheduler_vault = default_vault(settings.vault_path, settings.vault_encryption_key)
+elif scheduler_key is None:
+    scheduler_key = ensure_scheduler_encryption_key(SCHEDULER_PATH.with_suffix(".key"))
+scheduler = Scheduler(
+    SCHEDULER_PATH,
+    vault=scheduler_vault,
+    encryption_key=scheduler_key,
+)
 default_whatsapp_template = os.getenv("JARVIS_WHATSAPP_TEMPLATE")
 service = NotificationService(
     hub=hub,
@@ -45,6 +59,9 @@ service = NotificationService(
     default_channels=os.getenv("JARVIS_NOTIFY_DEFAULT_CHANNELS", "telegram"),
     templates={"whatsapp": default_whatsapp_template} if default_whatsapp_template else None,
 )
+# The standalone stdio process writes encrypted schedule metadata.  The control
+# plane owns fire-time orchestration/policy dispatch; do not bypass it with a
+# direct notifier here.
 atexit.register(hub.close)
 atexit.register(scheduler.close)
 atexit.register(service.close)
@@ -131,12 +148,59 @@ def notify_schedule(
     body: str,
     fire_at: str,
     timezone: str = "UTC",
+    job_id: str | None = None,
+    idempotency_key: str | None = None,
+    priority: Priority | str = Priority.NORMAL,
+    escalate_after_sec: float = 300,
+    fire_at_local: str | None = None,
+    template: str | None = None,
 ) -> dict[str, str]:
-    """Schedule after vault encryption and fire-time policy dispatch exist."""
-    raise NotImplementedError(
-        "TODO(Phase 1): encrypt scheduled arguments in the vault and implement "
-        "Scheduler fire-time PolicyGate/Orchestrator dispatch"
-    )
+    """Persist an encrypted one-shot reminder for fire-time notification dispatch.
+
+    ``recipient`` is mapped to the selected channel through the existing service
+    configuration surface.  This stdio process persists the encrypted job; the
+    control plane attaches its policy-gated orchestrator for fire-time dispatch.
+    """
+    del fire_at_local  # Display alias only; fire_at is the authoritative instant.
+    selected_job = job_id or uuid.uuid4().hex
+    if template:
+        # Preserve the existing approved-template/targeted-recipient API.  The
+        # control plane still applies its fire-time policy gate before this tool.
+        scheduler.schedule(
+            job_id=selected_job,
+            fire_at=fire_at,
+            tool_ref="jarvis.notification_hub.notify_send",
+            arguments={
+                "channel": channel,
+                "recipient": recipient,
+                "body": body,
+                "template": template,
+                "idempotency_key": idempotency_key or selected_job,
+                "priority": priority,
+                "dedupe_key": idempotency_key,
+            },
+            job_type="reminder",
+            dedupe_key=idempotency_key or f"reminder:{selected_job}",
+            tz=timezone,
+        )
+    else:
+        channels: list[str] | dict[str, str] = {channel: recipient} if recipient else [channel]
+        scheduler.remind(
+            body,
+            fire_at,
+            job_id=selected_job,
+            priority=priority,
+            channels=channels,
+            escalate_after_sec=escalate_after_sec,
+            dedupe_key=idempotency_key,
+            tz=timezone,
+        )
+    return {
+        "job_id": selected_job,
+        "reminder_id": selected_job,
+        "status": "PENDING",
+        "fire_at": fire_at,
+    }
 
 
 @server.tool()

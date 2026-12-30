@@ -120,3 +120,87 @@ def test_high_confirmation_endpoint_requires_pin(tmp_path: Path, monkeypatch) ->
         )
         assert approved.status_code == 200
         assert approved.json()["status"] == "COMPLETED"
+
+
+def test_dashboard_read_models_mask_secrets_and_acknowledge(tmp_path: Path, monkeypatch) -> None:
+    from jarvis.notify.hub import NotificationHub
+
+    monkeypatch.setenv("JARVIS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("JARVIS_TELEGRAM_BOT_TOKEN", "do-not-return-this-token")
+    app = create_app(planner=None, bus=MockBus())
+    with TestClient(app) as client:
+        tools = client.get("/v1/dashboard/tools")
+        assert tools.status_code == 200
+        assert any(tool["name"] == "system.ping" for tool in tools.json()["tools"])
+
+        secrets = client.get("/v1/dashboard/secrets")
+        assert secrets.status_code == 200
+        assert "do-not-return-this-token" not in secrets.text
+        telegram = next(
+            item for item in secrets.json()["secrets"] if item["name"] == "Telegram bot token"
+        )
+        assert telegram["configured"] is True
+        assert telegram["value"] == "••••••••"
+
+        hub = NotificationHub(app.state.settings.outbox_db_path)
+        group, _ = hub.create_group(
+            group_id="dashboard-group",
+            channels=["email"],
+            recipients={"email": "owner@example.com"},
+        )
+        hub.record_inbox(
+            direction="alert",
+            channel="email",
+            source="test",
+            status="PENDING",
+            group_id=group["id"],
+            body="Review this alert",
+        )
+        hub.close()
+        redacted = client.get("/v1/notifications/inbox", params={"include_body": "true"})
+        assert redacted.status_code == 200
+        assert redacted.json()["messages"][0]["body"] == "[redacted]"
+        inbox = client.get(
+            "/v1/notifications/inbox", params={"include_body": "true", "debug": "true"}
+        )
+        assert inbox.status_code == 200
+        assert inbox.json()["messages"][0]["body"] == "Review this alert"
+        acknowledged = client.post("/v1/notifications/ack", json={"group_id": "dashboard-group"})
+        assert acknowledged.status_code == 200
+        assert acknowledged.json()["status"] == "ACKNOWLEDGED"
+        assert client.post("/v1/notifications/ack", json={"id": 9999}).status_code == 404
+
+        router = client.post(
+            "/v1/settings/model-router",
+            json={"privacy_mode": True, "fast_model": "dashboard-fast"},
+        )
+        assert router.status_code == 200
+        assert router.json()["privacy_mode"] is True
+        assert router.json()["fast_model"] == "dashboard-fast"
+        assert client.get("/v1/settings/model-router").json()["privacy_mode"] is True
+        disabled_cloud = client.post(
+            "/v1/settings/model-router",
+            json={"cloud_enabled": False, "cloud_model": "", "cloud_provider": ""},
+        )
+        assert disabled_cloud.status_code == 200
+        assert disabled_cloud.json()["cloud_model"] == ""
+        assert (
+            client.post(
+                "/v1/settings/model-router",
+                json={"cloud_enabled": True, "privacy_mode": False},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/v1/settings/model-router",
+                json={"cloud_enabled": True, "privacy_mode": True},
+            ).status_code
+            == 200
+        )
+
+        app.state.audit.append(event_type="DASHBOARD_TEST", tool_ref="system.ping")
+        audit = client.get("/v1/dashboard/audit", params={"limit": 1})
+        assert audit.status_code == 200
+        assert audit.json()["count"] == 1
+        assert audit.json()["ok"] is True

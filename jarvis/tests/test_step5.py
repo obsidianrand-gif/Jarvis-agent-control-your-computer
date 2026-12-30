@@ -162,6 +162,12 @@ def test_router_rules_and_explicit_consent() -> None:
         ).provider
         == "ollama"
     )
+    settings.privacy_mode = True
+    privacy_route = ModelRouter(
+        settings, fast_model="fast-local", reasoning_model="reason-local"
+    ).route(complex_text, consent=True)
+    assert privacy_route.provider == "ollama"
+    assert privacy_route.reason == "privacy_mode_local_only"
 
 
 @pytest.mark.asyncio

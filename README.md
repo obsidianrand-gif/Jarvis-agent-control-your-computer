@@ -6,6 +6,7 @@ and Android/Windows device adapters.
 
 - **Architecture and threat model:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 - **Implementation, setup, and run instructions:** [`jarvis/README.md`](jarvis/README.md)
+- **Next.js control center:** [`docs/DASHBOARD.md`](docs/DASHBOARD.md) · [`dashboard/README.md`](dashboard/README.md)
 - **Deployment:** [`jarvis/deploy/README.md`](jarvis/deploy/README.md)
 - **Voice latency and smoke tests:** [`docs/LATENCY_BUDGET.md`](docs/LATENCY_BUDGET.md)
 - **Unified notifications and provider setup:** [`docs/NOTIFICATIONS.md`](docs/NOTIFICATIONS.md)
